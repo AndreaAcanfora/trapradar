@@ -19,14 +19,20 @@
       return;
     }
 
-    runtime.tabs.sendMessage(tab.id, { type: "trapradar:request_findings" }, (response) => {
-      if (runtime.runtime.lastError || !response) {
-        statusEl.textContent =
-          "Impossibile analizzare questa pagina (potrebbe essere una pagina interna del browser).";
-        return;
-      }
-      render(response.findings || []);
-    });
+    // Promise form: Firefox's `browser.*` API does not accept callbacks, and
+    // Chrome MV3 returns a promise when the callback is omitted.
+    let response = null;
+    try {
+      response = await runtime.tabs.sendMessage(tab.id, { type: "trapradar:request_findings" });
+    } catch (_err) {
+      // No content script in this tab (browser-internal page, store page, ...).
+    }
+    if (!response) {
+      statusEl.textContent =
+        "Impossibile analizzare questa pagina (potrebbe essere una pagina interna del browser).";
+      return;
+    }
+    render(response.findings || []);
   }
 
   function render(findings) {
@@ -60,5 +66,7 @@
     }
   }
 
-  main();
+  main().catch(() => {
+    statusEl.textContent = "Errore durante la lettura dei risultati.";
+  });
 })();
