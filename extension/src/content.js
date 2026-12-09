@@ -87,6 +87,11 @@
     return path.join(">");
   }
 
+  // Timers already judged during this page view: a ticking countdown changes
+  // its text every second and must not be re-reported (or re-read from
+  // storage) on every re-scan.
+  const judgedTimers = new Set();
+
   async function checkCountdowns() {
     const candidates = [];
     const all = document.querySelectorAll("body *");
@@ -99,7 +104,7 @@
       checked++;
       candidates.push({ el, text });
     }
-    if (candidates.length === 0) return;
+    if (candidates.every(({ el }) => judgedTimers.has(signatureFor(el)))) return;
 
     const host = location.hostname;
     const storageKey = "trapradar:countdowns:" + host;
@@ -112,7 +117,9 @@
       const countdown = parseCountdown(text);
       if (!countdown) continue;
       const sig = signatureFor(el);
+      if (judgedTimers.has(sig)) continue;
       const result = classifyCountdown(record[sig], countdown, now);
+      if (result.status !== "pending") judgedTimers.add(sig);
 
       if (result.status === "reset") {
         addFinding({
@@ -146,9 +153,15 @@
     window.addEventListener("DOMContentLoaded", runScan, { once: true });
   }
 
-  // Re-scan on major DOM changes (SPA checkout flows render late).
+  // Re-scan when new elements are added (SPA checkout flows render late).
+  // Mutations that only swap text nodes, like a countdown ticking every
+  // second, are ignored: otherwise the whole page would be re-scanned forever.
   let debounceTimer = null;
-  const observer = new MutationObserver(() => {
+  const observer = new MutationObserver((mutations) => {
+    const addsElements = mutations.some((m) =>
+      Array.prototype.some.call(m.addedNodes, (n) => n.nodeType === Node.ELEMENT_NODE)
+    );
+    if (!addsElements) return;
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(runScan, 800);
   });
