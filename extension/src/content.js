@@ -8,7 +8,8 @@
   "use strict";
 
   const runtime = typeof browser !== "undefined" ? browser : chrome;
-  const { CATEGORIES, CATEGORY_LABELS, scanTextNode, scanCheckbox } = window.TrapRadarPatterns;
+  const { CATEGORIES, COUNTDOWN_REGEX, scanTextNode, scanCheckbox, parseCountdown, classifyCountdown } =
+    window.TrapRadarPatterns;
 
   const MAX_FINDINGS = 40;
   const findings = [];
@@ -68,13 +69,11 @@
   }
 
   // --- Countdown detection ------------------------------------------------
-  // Heuristic: find elements whose text looks like a live countdown
-  // (hh:mm:ss or "Xg Xh Xm" style) and whose value decreases over time.
-  // Store the first-seen deadline per (hostname + element signature) in
-  // storage.local; if the *same* page shows a *different* (typically later)
-  // deadline on a later visit, flag it as a likely fake/reset timer.
-
-  const COUNTDOWN_REGEX = /\b(\d{1,2}:\d{2}:\d{2}|\d{1,3}\s*(g|gg|giorni|days|d)\s+\d{1,2}\s*(h|ore|hours)\b)/i;
+  // Find leaf elements whose text looks like a countdown (hh:mm:ss or
+  // "Xg Xh" style) and remember, per (hostname + element signature), the
+  // absolute deadline first seen in storage.local. If a later visit shows the
+  // deadline pushed back by about the time elapsed, the timer restarts on
+  // every visit: flag it as a likely fake (see classifyCountdown).
 
   function signatureFor(el) {
     const path = [];
@@ -86,12 +85,6 @@
       node = node.parentElement;
     }
     return path.join(">");
-  }
-
-  function parseDurationSeconds(text) {
-    const hms = text.match(/(\d{1,2}):(\d{2}):(\d{2})/);
-    if (hms) return parseInt(hms[1], 10) * 3600 + parseInt(hms[2], 10) * 60 + parseInt(hms[3], 10);
-    return null;
   }
 
   async function checkCountdowns() {
@@ -116,26 +109,20 @@
     let changed = false;
 
     for (const { el, text } of candidates.slice(0, 20)) {
+      const countdown = parseCountdown(text);
+      if (!countdown) continue;
       const sig = signatureFor(el);
-      const seconds = parseDurationSeconds(text);
-      if (seconds === null) continue;
-      const deadline = now + seconds * 1000;
-      const prior = record[sig];
+      const result = classifyCountdown(record[sig], countdown, now);
 
-      if (prior) {
-        const driftMs = Math.abs(deadline - prior.deadline);
-        // If on a fresh visit (>2 min since first seen) the countdown still
-        // shows roughly the same time left, it never really moved forward.
-        const sinceFirstSeen = now - prior.firstSeen;
-        if (sinceFirstSeen > 2 * 60 * 1000 && driftMs < 90 * 1000) {
-          addFinding({
-            category: CATEGORIES.FAKE_URGENCY,
-            snippet: `Timer "${text.trim().slice(0, 60)}" mostra sempre la stessa scadenza residua ad ogni visita: probabile countdown non reale.`,
-            weight: 2,
-          });
-        }
-      } else {
-        record[sig] = { deadline, firstSeen: now };
+      if (result.status === "reset") {
+        addFinding({
+          category: CATEGORIES.FAKE_URGENCY,
+          snippet: `Timer "${text.slice(0, 60)}" riparte ad ogni visita invece di avvicinarsi alla scadenza: probabile countdown non reale.`,
+          weight: 2,
+        });
+      }
+      if (result.record) {
+        record[sig] = result.record;
         changed = true;
       }
     }

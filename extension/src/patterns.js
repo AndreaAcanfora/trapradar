@@ -135,11 +135,68 @@
     return "";
   }
 
+  // --- Countdowns -----------------------------------------------------------
+
+  const COUNTDOWN_REGEX = /\b(\d{1,2}:\d{2}:\d{2}|\d{1,3}\s*(g|gg|giorni|days|d)\s+\d{1,2}\s*(h|ore|hours)\b)/i;
+
+  // Parses the remaining time shown by a countdown. Returns
+  // { seconds, resolution } (resolution = smallest unit shown, in seconds)
+  // or null when the text is not a recognised countdown.
+  function parseCountdown(text) {
+    const hms = text.match(/(\d{1,2}):(\d{2}):(\d{2})/);
+    if (hms) {
+      return {
+        seconds: parseInt(hms[1], 10) * 3600 + parseInt(hms[2], 10) * 60 + parseInt(hms[3], 10),
+        resolution: 1,
+      };
+    }
+    const dh = text.match(/(\d{1,3})\s*(?:g|gg|giorni|days|d)\s+(\d{1,2})\s*(?:h|ore|hours)\b/i);
+    if (dh) {
+      return { seconds: parseInt(dh[1], 10) * 86400 + parseInt(dh[2], 10) * 3600, resolution: 3600 };
+    }
+    return null;
+  }
+
+  const MIN_OBSERVATION_MS = 2 * 60 * 1000;
+
+  // Compares a countdown with the deadline recorded on an earlier visit.
+  // A genuine timer keeps the same absolute deadline (now + remaining) across
+  // visits; a fake one restarts, so its deadline moves forward by roughly the
+  // time elapsed since the first visit, or it shows again the same remaining
+  // time it showed on the first visit.
+  // Returns { status: "new" | "pending" | "ok" | "reset", record }, where
+  // `record` is what to store for this timer (null = keep the stored one).
+  function classifyCountdown(prior, countdown, now) {
+    const deadline = now + countdown.seconds * 1000;
+    const fresh = { status: "new", record: { deadline, firstSeen: now } };
+    if (!prior) return fresh;
+
+    const elapsed = now - prior.firstSeen;
+    if (elapsed < MIN_OBSERVATION_MS) return { status: "pending", record: null };
+
+    const toleranceMs = Math.max(countdown.resolution * 1000, 90 * 1000);
+    const firstRemainingMs = prior.deadline - prior.firstSeen;
+    // Only meaningful once a real timer would have visibly moved on.
+    const sameAsFirstVisit =
+      elapsed > 2 * toleranceMs && Math.abs(countdown.seconds * 1000 - firstRemainingMs) <= toleranceMs;
+    const pushedBack = deadline - prior.deadline > Math.max(elapsed / 2, toleranceMs);
+
+    if (prior.deadline < now) {
+      // The recorded deadline has passed: a real timer may legitimately have
+      // started a new period, unless it starts again from the same value.
+      return sameAsFirstVisit ? { status: "reset", record: null } : fresh;
+    }
+    return { status: pushedBack || sameAsFirstVisit ? "reset" : "ok", record: null };
+  }
+
   const api = {
     CATEGORIES,
     CATEGORY_LABELS,
+    COUNTDOWN_REGEX,
     scanTextNode,
     scanCheckbox,
+    parseCountdown,
+    classifyCountdown,
   };
 
   if (typeof module !== "undefined" && module.exports) {
